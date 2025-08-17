@@ -976,6 +976,7 @@ text = "HELP"
 [connection signal="text_submitted" from="UI/VBoxContainer/PlayerName/PlayerNameInput" to="." method="_on_player_name_input_text_submitted"]
 [connection signal="pressed" from="UI/VBoxContainer/PlayerName/Change Name" to="." method="_on_change_name_pressed"]
 [connection signal="pressed" from="UI/Buttons/DisconnectButton" to="." method="_on_disconnect_button_pressed"]
+[connection signal="toggled" from="UI/DisableInput/DisableInputCheckbox" to="." method="_on_disable_input_checkbox_toggled"]
 [connection signal="pressed" from="UI/SandwormButton" to="." method="_on_sandworm_button_pressed"]
 [connection signal="pressed" from="ConnectForm/DisconnectButton" to="." method="_on_disconnect_button_pressed"]
 [connection signal="pressed" from="ConnectForm/ConnectButton" to="." method="_on_connect_button_pressed"]

@@ -91,7 +91,7 @@ var player_index:String = ""
 var last_input:int = 0
 
 # re-send the current input if the user hasn't pressed anything for some number of seconds
-var no_input_refresh_interval:float = 0.25
+var no_input_refresh_interval:float = 0.1
 
 # how long since the last time the the user's input changed
 var time_since_last_input:float = 0
@@ -334,6 +334,11 @@ func send_disconnect_message():
 	client_log("Disconnecting...")
 	send_message("D")
 
+func send_input_disabled_message():
+	send_message("X");
+
+func send_input_enabled_message():
+	send_message("Z");
 
 func send_message(msg:String, log:bool = false):
 	if socket.get_status() == socket.STATUS_CONNECTED:
@@ -482,3 +487,10 @@ func _on_close_help_button_pressed() -> void:
 
 func _on_help_text_meta_clicked(meta: Variant) -> void:
 	OS.shell_open(str(meta))
+
+
+func _on_disable_input_checkbox_toggled(toggled_on: bool) -> void:
+	if toggled_on:
+		send_input_disabled_message();
+	else:
+		send_input_enabled_message();

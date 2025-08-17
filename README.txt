@@ -91,7 +91,7 @@ clicked to send that input as long as the button is depressed.
 Since the client will read inputs even if the window isn't focused, it will pick up
 key presses when you might not intend. If you need to type elsewhere using your keyboard,
 the Disable Input button in the bottom left will prevent any input from going through
-while it's checked.
+while it's checked. This will also allow other players to control your character.
 
 ---------------------------------------------
 

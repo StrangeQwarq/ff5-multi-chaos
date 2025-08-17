@@ -387,6 +387,25 @@ local shop_items = {
 			set_status(index, statuses.reflect)
 		end
 	},
+	["gil"] = {
+		cost = 3,
+		name = "GIL",
+		desc = "Gives the party a little bit of gil (300 + (20 * your level))",
+		func = function(player)
+			local character_index = character_indexes[player["player_index"]]
+			local current_gil_addr = 0x7E0947
+
+			local character_world_data_offset = (character_index * character_world_data_size)
+
+			-- use the out of battle level since we don't want in-battle level manipulation skewing the exp
+			local player_level = memory.read_u8(0x7E0502 + character_world_data_offset)
+
+			local current_gil = memory.read_u24_le(current_gil_addr)
+			local bonus_exp = 3 * (100 + (player_level * 10))
+
+			memory.write_u24_le(current_gil_addr, current_gil + bonus_exp)
+		end
+	},
 	-- this will get the character back up, but they're still frozen and untargetable
 	--["revive"] = {
 	--	cost = 10,
@@ -563,6 +582,7 @@ function create_player(index, socket)
 	new_player["last_updated"]  = get_ms_time()
 	new_player["player_index"]  = index
 	new_player["inputs"]        = 0
+	new_player["enabled"]       = true
 
 	return new_player
 end
@@ -596,6 +616,12 @@ function handle_player(index)
 			if player.inputs == nil then
 				player.inputs = nil
 			end
+		elseif command_type == "X" then
+			print(index .. " disabled input")
+			player.enabled = false
+		elseif command_type == "Z" then
+			print(index .. " enabled input")
+			player.enabled = true
 		elseif command_type == "R" then
 			-- request a specific character
 			local requested_character_name = string.sub(data, 2, -1)
@@ -631,8 +657,6 @@ function handle_player(index)
 			-- disconnect
 			print("Player " .. index .. " manual disconnect")
 			disconnect_player(index)
-		elseif command_type == "B" then
-			-- buy something from the shop
 		end
 	else
 		local time_since_last_data = get_ms_time() - player["last_received"]
@@ -656,14 +680,15 @@ function process_input()
 	local in_battle = is_in_battle()
 
 	-- battle just started
-	if in_battle and not was_in_battle then
-		print("Battle Start")
-		award_points(1)
-	end
+	--if in_battle and not was_in_battle then
+	--	print("Battle Start")
+	--	award_points(1)
+	--end
 
 	-- battle just ended
 	if not in_battle and was_in_battle then
 		print("Battle End")
+		award_points(1)
 	end
 
 	was_in_battle = in_battle
@@ -698,7 +723,7 @@ function process_input()
 	-- consolidate the inputs from each player that's in control
 	for index, player in pairs(players) do
 		local is_active_character = active_character_index == index
-		local active_character_has_player = players[active_character_index] ~= nil
+		local active_character_has_player = players[active_character_index] ~= nil and players[active_character_index]["enabled"] == true
 		local player_has_battle_control = is_active_character or not active_character_has_player
 		local i = character_indexes[index]
 
@@ -759,9 +784,9 @@ forms.addclick(video_enabled_checkbox, function()
 end)
 
 function process_video()
-	if true then
-		return
-	end
+	--if true then
+	--	return
+	--end
 
 	if video_enabled and num_players_connected > 0 and get_ms_time() - last_frame_time > 1000 / frames_per_second then
 		last_frame_time = get_ms_time()
@@ -1054,6 +1079,19 @@ for index, name in pairs(character_names) do
 	button_index = button_index + 1
 	kick_buttons[name] = forms.button(control_form, "------", click_handler, position[1], position[2], 100, 40)
 end
+
+function force_all_characters_in_party()
+	local character_data_addresses = {0x7E0500, 0x7E0550, 0x7E05A0, 0x7E05F0}
+	for key, address in pairs(character_data_addresses) do
+		local character_data = memory.read_u8(address)
+		local updated_data = bit.band(character_data, 0xBF)
+		print("update char data " .. character_data .. " to " .. updated_data)
+		memory.write_u8(address, updated_data)
+	end
+end
+
+local force_all_in_party_button = forms.button(control_form, "Force All Characters", force_all_characters_in_party, 110, 255, 110, 30);
+
 
 -- start listening for incomming connections
 function start_server()

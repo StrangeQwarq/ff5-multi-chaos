@@ -38,5 +38,9 @@ return {
 	speed = {
 		cost = 1,
 		enabled = true
+	},
+	gil = {
+		cost = 3,
+		enabled = true
 	}
 }
