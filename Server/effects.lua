@@ -1,19 +1,23 @@
 return {
 	exp = {
 		cost = 5,
-		enabled = true
+		enabled = true,
+		effect_multiplier = 1
 	},
 	abp = {
 		cost = 5,
-		enabled = true
+		enabled = true,
+		effect_multiplier = 1
 	},
 	heal = {
 		cost = 3,
-		enabled = false
+		enabled = false,
+		effect_multiplier = 1
 	},
 	mp_recovery = {
 		cost = 3,
-		enabled = false
+		enabled = false,
+		effect_multiplier = 1
 	},
 	haste = {
 		cost = 3,
@@ -41,6 +45,7 @@ return {
 	},
 	gil = {
 		cost = 10,
-		enabled = true
+		enabled = true,
+		effect_multiplier = 1
 	}
 }
