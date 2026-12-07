@@ -132,8 +132,8 @@ func try_connecting():
 
 	client_log("Connecting to " + ip + ":" + str(port))
 
-	if socket.get_status() == socket.STATUS_CONNECTING:
-		socket.disconnect_from_host()
+	#if socket.get_status() == socket.STATUS_CONNECTING:
+	socket.disconnect_from_host()
 
 	var result = socket.connect_to_host(ip, port)
 	if result != OK:
@@ -141,7 +141,6 @@ func try_connecting():
 
 
 func _ready() -> void:
-	socket.set_no_delay(true)
 	main_ui.hide()
 	connect_form.show()
 	disconnect_button2.hide()
@@ -171,6 +170,7 @@ func _process(delta:float) -> void:
 				disconnect_button2.hide()
 				client_log("Connection error")
 			socket.STATUS_CONNECTED:
+				socket.set_no_delay(true)
 				main_ui.show()
 				connect_form.hide()
 				connect_button.hide()

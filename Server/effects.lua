@@ -9,27 +9,27 @@ return {
 	},
 	heal = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	mp_recovery = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	haste = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	protect = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	shell = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	reflect = {
 		cost = 3,
-		enabled = true
+		enabled = false
 	},
 	run = {
 		cost = 3,
@@ -37,10 +37,10 @@ return {
 	},
 	speed = {
 		cost = 1,
-		enabled = true
+		enabled = false
 	},
 	gil = {
-		cost = 3,
+		cost = 10,
 		enabled = true
 	}
 }

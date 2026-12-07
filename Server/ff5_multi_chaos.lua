@@ -1,5 +1,39 @@
-local socket = require("socket")
+print("Lua Version " .. _VERSION)
+print("Bizhawk version " .. client.getversion())
+
+local socket = nil
+print(client.getversion():match("%d.(%d+)"))
+if tonumber(client.getversion():match("%d.(%d+)")) > 8 then
+	print("socket 29")
+	socket = require("socket29")
+else
+	print("socket 28")
+	socket = require("socket")
+end
+
 local shop_item_customized = require("effects")
+
+local time_elapsed = 0
+
+local previous_frame_count = 0
+
+-- replace bit functions if the new operators are available
+if tonumber(_VERSION:match("Lua 5.(%d+)")) >= 4 then
+	require("compat")
+end
+
+function update_time()
+    local frames_elapsed = emu.framecount() - previous_frame_count
+    local framerate = client.get_approx_framerate()
+    if framerate >= 1 then
+        time_elapsed = time_elapsed + ((frames_elapsed / framerate) * 1000)
+    end
+    previous_frame_count = emu.framecount()
+end
+
+function get_ms_time()
+	return time_elapsed
+end
 
 -- abp doesn't work when used in battle
 -- hp+ doesn't work in battle
@@ -18,6 +52,20 @@ local password = ""
 
 -- clients that have connected but haven't sent a password yet
 local pending_client = nil
+
+-- how many players can connect
+local player_limit = 4
+
+local max_player_limit = 64
+local min_player_limit = 1
+
+local multiple_players_per_character = false
+
+-- how many players are currently connected
+local num_connected_players = 0
+
+-- increment with each player connected. used to index each player in the players array
+local next_player_id = 1
 
 -- time when the pending client first made the connection
 local pending_client_connect_time = 0
@@ -39,7 +87,7 @@ local character_points_file_path = ""
 local character_points = {["Bartz"] = 10, ["Lenna"] = 11, ["Galuf"] = 12, ["Faris"] = 13}
 
 -- table of all active players. values be nil if no player is connected
-local players = {["Bartz"] = nil, ["Lenna"] = nil, ["Galuf"] = nil, ["Faris"] = nil}
+local players = {["Bartz"] = {}, ["Lenna"] = {}, ["Galuf"] = {}, ["Faris"] = {}}
 
 -- used to calculate address of each character's name
 local character_indexes = {["Bartz"] = 0, ["Lenna"] = 1, ["Galuf"] = 2, ["Faris"] = 3}
@@ -121,53 +169,90 @@ local control_bits = 0
 -- id of the enemy battle formation. between 0 and 512, only set in battle
 local current_enemy_formation = 0
 
--- handle to the window
-local control_form = forms.newform(250, 330, "FF5 Multi-Chaos Control Panel")
+-- send control updates if a player joins, even if the value hasn't changed
+local force_send_control_updates = false
 
-local in_control_label = forms.label(control_form, "Who's in control:", 10, 255, 100, 15)
-local in_control_name_label = forms.label(control_form, "Everyone", 10, 270, 100, 15)
+local low_encounter_rate = false
 
--- handle to the textbox for setting the port
-local port_textbox = forms.textbox(control_form, "32024", 100, 30, "UNSIGNED", 10, 30, false)
-local port_label   = forms.label(control_form, "Server Port", 10, 10, 100, 20)
+local show_input = false
 
--- handle to the textbox for setting the server password
-local password_textbox = forms.textbox(control_form, "", 100, 10, nil, 120, 30, false)
-local password_label   = forms.label(control_form, "Server Password", 120, 10, 100, 20)
-
--- colors for the server status label
 local red_label = forms.createcolor(200, 30, 30, 255)
 local green_label = forms.createcolor(30, 200, 30, 255)
 
--- label showing whether the server is online
-local server_status_label = forms.label(control_form, "Server Offline", 10, 170, 200, 20)
-forms.setproperty(server_status_label, "ForeColor", red_label)
-forms.setproperty(server_status_label, "TextAlign", 2)
+-- window for buttons used to kick players
+local kick_form = nil
 
--- buttons used to kick players
-local kick_buttons = {["Bartz"] = nil, ["Lenna"] = nil, ["Galuf"] = nil, ["Faris"] = nil}
+local setup_form = nil
 
--- checkbox to toggle low encounter rate
-local low_encounter_rate = false
---local low_encounter_rate_label = forms.label(control_form, "", 25, 195, 200, 20)
-local encounter_rate_checkbox = forms.checkbox(control_form, "Fewer Battles", 10, 190)
-forms.addclick(encounter_rate_checkbox, function()
-	low_encounter_rate = not low_encounter_rate
-end)
+-------------------------------------------
+-- Active Server Window
+local setup_window = {}
+function open_setup_window()
+	setup_window.setup_form = forms.newform(250, 100, "FF5 Multi-Chaos Control Panel")
 
--- checkbox to toggle input display
-local show_input = false
-local show_input_checkbox = forms.checkbox(control_form, "Show Input", 10, 210)
-forms.addclick(show_input_checkbox, function()
-	show_input = not show_input
-end)
+	-- handle to the textbox for setting the port
+	setup_window.port_label   = forms.label(setup_window.setup_form, "Server Port", 8, 10, 60, 20)
+	setup_window.max_players_label = forms.label(setup_window.setup_form, "Max Players", 72, 10, 70, 20);
+	setup_window.password_label   = forms.label(setup_window.setup_form, "Server Password", 138, 10, 100, 20)
 
-local character_points_labels = {
-	Bartz = forms.label(control_form, "Bartz: 0 points", 130, 190, 110, 15),
-	Lenna = forms.label(control_form, "Lenna: 0 points", 130, 205, 110, 15),
-	Galuf = forms.label(control_form, "Galuf: 0 points", 130, 220, 110, 15),
-	Faris = forms.label(control_form, "Faris: 0 points", 130, 235, 110, 15),
-}
+	setup_window.port_textbox = forms.textbox(setup_window.setup_form, "32024", 60, 30, "UNSIGNED", 10, 30, false)
+	setup_window.max_players_textbox = forms.textbox(setup_window.setup_form, "4", 60, 25, "UNSIGNED", 75, 30, false)
+	setup_window.password_textbox = forms.textbox(setup_window.setup_form, "", 100, 10, nil, 140, 30, false)
+
+	-- handle to the textbox for setting the server password
+
+	-- button to start or stop the server
+	setup_window.start_server_button = forms.button(setup_window.setup_form, "Start Server", toggle_server, 10, 55, 230, 30)
+end
+
+local active_window = {}
+function open_active_server_window()
+	active_window.control_form = forms.newform(250, 330, "FF5 Multi-Chaos Control Panel")
+
+	-- button to start or stop the server
+	setup_window.stop_server_button = forms.button(active_window.control_form, "Stop Server", toggle_server, 10, 55, 210, 30)
+
+	active_window.in_control_label = forms.label(active_window.control_form, "Who's in control:", 10, 255, 100, 15)
+	active_window.in_control_name_label = forms.label(active_window.control_form, "Everyone", 10, 270, 100, 15)
+
+	-- label showing whether the server is online
+	active_window.server_status_label = forms.label(active_window.control_form, "Server Offline", 10, 170, 200, 20)
+	forms.setproperty(active_window.server_status_label, "ForeColor", red_label)
+	forms.setproperty(active_window.server_status_label, "TextAlign", 2)
+
+	active_window.players_connected_label = forms.label(active_window.control_form, "0/" .. tostring(player_limit) .. " players connected", 10, 10, 230, 20)
+
+	-- checkbox to toggle low encounter rate
+	--local low_encounter_rate_label = forms.label(control_form, "", 25, 195, 200, 20)
+	active_window.encounter_rate_checkbox = forms.checkbox(active_window.control_form, "Fewer Battles", 10, 190)
+	forms.addclick(active_window.encounter_rate_checkbox, function()
+		low_encounter_rate = not low_encounter_rate
+	end)
+
+	-- checkbox to toggle input display
+	active_window.show_input_checkbox = forms.checkbox(active_window.control_form, "Show Input", 10, 210)
+	forms.addclick(active_window.show_input_checkbox, function()
+		show_input = not show_input
+	end)
+
+	active_window.video_enabled_checkbox = forms.checkbox(active_window.control_form, "Send Video", 10, 230)
+
+	forms.addclick(active_window.video_enabled_checkbox, function()
+		video_enabled = not video_enabled
+	end)
+
+	-- opens the window to kick players
+	local kick_button = forms.button(active_window.control_form, "Kick Players...", open_kick_window, 10, 90, 100, 40)
+
+	local force_all_in_party_button = forms.button(active_window.control_form, "Force All Characters", force_all_characters_in_party, 110, 255, 110, 30);
+
+	active_window.character_points_labels = {
+		Bartz = forms.label(active_window.control_form, "Bartz: 0 points", 130, 190, 110, 15),
+		Lenna = forms.label(active_window.control_form, "Lenna: 0 points", 130, 205, 110, 15),
+		Galuf = forms.label(active_window.control_form, "Galuf: 0 points", 130, 220, 110, 15),
+		Faris = forms.label(active_window.control_form, "Faris: 0 points", 130, 235, 110, 15),
+	}
+end
 
 -- data for each positive status. first element is the status type offset, second is the bit in that byte
 local statuses = {
@@ -477,9 +562,18 @@ for key, value in pairs(shop_item_customized) do
 	end
 end
 
-print(shop_items)
-function get_ms_time()
-	return socket.gettime() * 1000
+--print(shop_items)
+--function get_ms_time()
+--	return socket.gettime() * 1000
+--end
+
+function table_size(t)
+	local count = 0
+	for _ in pairs(t) do
+		count = count + 1
+	end
+
+	return count
 end
 
 function serialize_shop_data()
@@ -497,9 +591,11 @@ function award_points(add_amount, awarded_to)
 	for character_name, current_amount in pairs(character_points) do
 		if character_name == awarded_to or awarded_to == nil then
 			character_points[character_name] = current_amount + add_amount
-			local player = players[character_name]
-			if player ~= nil then
-				player.socket:send("M" .. character_points[character_name] .. "\n")
+			local character_players = players[character_name]
+			for player_uid, player in pairs(character_players) do
+				if player ~= nil then
+					player.socket:send("M" .. character_points[character_name] .. "\n")
+				end
 			end
 		end
 	end
@@ -510,9 +606,11 @@ end
 
 -- loops through each player to process their messages
 function handle_all_players()
-	for index, player in pairs(players) do
-		if player ~= nil then
-			handle_player(index)
+	for character_index, character_players in pairs(players) do
+		if character_players ~= nil then
+			for player_index, player in pairs(character_players) do
+				handle_player(character_index, player_index)
+			end
 		end
 	end
 end
@@ -536,33 +634,41 @@ function connect()
 	end
 
 	if pending_client ~= nil then
+		-- check for client timeout
 		if get_ms_time() - pending_client_connect_time > pending_client_timeout then
 			pending_client:close()
 			pending_client = nil
 			return
 		end
 
+		-- read initial client message
 		local data, err = pending_client:receive("*l")
 		if err == nil then
 			local command_type = string.sub(data, 0, 1)
 			local payload = string.sub(data, 2, -1)
+
+			-- check password if needed
 			if (command_type == "P" and payload == password) or password == "" then
-				local player_index = find_available_player_slot()
-				if player_index == "" then
+				local character_index = find_available_player_slot()
+				if character_index == "" then
 					print("Disconnected: Lobby full")
 					pending_client:send("DF" .. "\n") -- disconnect:full
 					pending_client:close()
 					pending_client = nil
 				else
-					local new_player = create_player(player_index, pending_client)
+					local new_player = create_player(character_index, pending_client)
 					new_player.socket:settimeout(0)
-					new_player.socket:send("C" .. player_index .. "\n")
+					new_player.socket:send("C" .. character_index .. "\n")
 					new_player.socket:send("S" .. shop_data_text .. "\n")
-					new_player.socket:send("M" .. character_points[player_index] .. "\n")
-					players[player_index] = new_player
+					new_player.socket:send("M" .. character_points[character_index] .. "\n")
 
-					print("Player " .. player_index .. " connected")
+					print("player ready, uid: " .. new_player.uid)
+					players[character_index][new_player.uid] = new_player
+
+					print(players[character_index][new_player.uid])
+					print("Player " .. character_index .. "(" .. new_player.uid .. ") connected")
 					update_kick_buttons()
+					force_send_control_updates = true
 				end
 			else
 				-- password not sent or wrong password
@@ -574,35 +680,39 @@ function connect()
 	end
 end
 
-function create_player(index, socket)
+function create_player(character_index, socket)
 	local new_player = {}
-	new_player.socket        = socket
-	new_player["name"]          = "Player " .. index
+	new_player.socket           = socket
+	new_player["name"]          = "Player " .. character_index
 	new_player["last_received"] = get_ms_time()
 	new_player["last_updated"]  = get_ms_time()
-	new_player["player_index"]  = index
+	print("character: " .. character_index)
+	new_player["player_index"]  = character_index
 	new_player["inputs"]        = 0
 	new_player["enabled"]       = true
+	new_player["uid"]           = next_player_id
+
+	next_player_id = next_player_id + 1
 
 	return new_player
 end
 
-function disconnect_player(index, code)
-	local player = players[index]
+function disconnect_player(character_index, player_uid, code)
+	local player = players[character_index][player_uid]
 	if player ~= nil then
 		if code ~= nil then
 			player.socket:send("D" .. code .. "\n")
 		end
 		player.socket:close()
-		players[index] = nil
+		players[character_index][player_uid] = nil
 
 		update_kick_buttons()
 	end
 end
 
 -- handles messages received from a player
-function handle_player(index)
-	local player = players[index]
+function handle_player(character_index, player_index)
+	local player = players[character_index][player_index]
 	local data, err = player.socket:receive("*l")
 
 	if not err then
@@ -626,12 +736,16 @@ function handle_player(index)
 			-- request a specific character
 			local requested_character_name = string.sub(data, 2, -1)
 			local valid_character = character_indexes[requested_character_name]
-			local target_player = players[requested_character_name]
-			if valid_character ~= nil and target_player == nil then
+			local character_has_player = table_size(players[requested_character_name]) > 0
+			print(requested_character_name .. " " .. tostring(valid_character) .. " " .. tostring(character_has_player))
+			print(players[requested_character_name])
+
+			if valid_character ~= nil and (not character_has_player or multiple_players_per_character) then
 				-- requested a character and the slot is available. swap them
-				players[requested_character_name] = player
-				players[index] = nil
-				players[requested_character_name]["player_index"] = requested_character_name
+				print("player index" .. player["player_index"] .. ", uid" .. tostring(player.uid))
+				players[player["player_index"]][player.uid] = nil
+				players[requested_character_name][player.uid] = player
+				player["player_index"] = requested_character_name
 				player.socket:send("C" .. requested_character_name .. "\n")
 				player.socket:send("M" .. character_points[requested_character_name] .. "\n")
 				update_kick_buttons()
@@ -640,23 +754,23 @@ function handle_player(index)
 			-- buying something from the shop
 			local item_id = string.sub(data, 2, -1)
 			local item = shop_items[item_id]
-			local character_bux = character_points[index]
+			local character_bux = character_points[character_index]
 			if item and item.cost <= character_bux then
-				local result = item["func"](players[index])
+				local result = item["func"](player)
 				if (result ~= false) then
-					print(index .." bought " .. item_id)
-					award_points(-1 * item.cost, index)
+					print(character_index .." bought " .. item_id)
+					award_points(-1 * item.cost, character_index)
 				end
 			end
 			update_point_labels()
 		elseif command_type == "N" then
 			local name = string.sub(data, 2, max_player_name_size + 1)
-			set_player_name(index, name)
-			print("Update player " .. index .. " name to: " .. name)
+			set_player_name(character_index, player_index, name)
+			print("Update player " .. character_index .. ":" .. player_index .. " name to: " .. name)
 		elseif command_type == "D" then
 			-- disconnect
-			print("Player " .. index .. " manual disconnect")
-			disconnect_player(index)
+			print("Player " .. character_index .. ":" .. player_index .. " manual disconnect")
+			disconnect_player(character_index, player_index)
 		end
 	else
 		local time_since_last_data = get_ms_time() - player["last_received"]
@@ -667,7 +781,7 @@ function handle_player(index)
 		if time_since_last_data >= player_timeout_threshold then
 			-- no data received in quite a while. disconnect the player
 			print("Player " .. index .. " timeout")
-			disconnect_player(index, "T")
+			disconnect_player(character_index, player_index, "T")
 		end
 	end
 end
@@ -693,7 +807,7 @@ function process_input()
 
 	was_in_battle = in_battle
 
-	local active_character_index = 0xFFFF
+	local active_character_index = "Bartz" --0xFFFF
 
 	if in_battle then
 		active_character_index = get_active_character_index()
@@ -720,41 +834,59 @@ function process_input()
 	-- who's in control calculated for this frame
 	local current_control_bits = 0
 
-	-- consolidate the inputs from each player that's in control
-	for index, player in pairs(players) do
-		local is_active_character = active_character_index == index
-		local active_character_has_player = players[active_character_index] ~= nil and players[active_character_index]["enabled"] == true
-		local player_has_battle_control = is_active_character or not active_character_has_player
-		local i = character_indexes[index]
+	-- does the active character have anyone to control them?
+	local active_character_has_player = false
+	for player_uid, player in pairs(players[active_character_index]) do
+		active_character_has_player = active_character_has_player or player["enabled"]
+	end
 
-		if player == nil then
+	-- consolidate the inputs from each player that's in control
+	for character_index, character_players in pairs(players) do
+		local is_active_character = active_character_index == character_index
+
+		local player_has_battle_control = is_active_character or not active_character_has_player
+		local i = character_indexes[character_index]
+		--print("has control " .. character_index .. ": " .. tostring(player_has_battle_control))
+
+		if table_size(character_players) == 0 then
 			-- do nothing
 		elseif not in_battle or (in_battle and player_has_battle_control) or control_override then
 			-- either not in battle and chaos reigns
 			-- or in battle and that player's character is active
 			-- or the character has no player and everyone can control them
 			-- or the player took too long and triggered a failsafe to give everyone control
-			final_input = bit.bor(final_input, player["inputs"])
-			current_control_bits = current_control_bits + (2^i)
+			for player_uid, player in pairs(character_players) do
+				final_input = bit.bor(final_input, player["inputs"])
+			end
+
+			current_control_bits = bit.bor(current_control_bits, 2^i)
 		end
 	end
 
 	-- if the control status has changed, update players
-	if current_control_bits ~= control_bits then
+	if current_control_bits ~= control_bits or force_send_control_updates then
 		print("send control updates " .. current_control_bits)
 		send_control_updates(current_control_bits)
 		control_bits = current_control_bits
+		force_send_control_updates = false
 	end
 
-	num_players_connected = 0
-	for _, value in pairs(players) do
-		if value ~= nil then
-			num_players_connected = num_players_connected + 1
+	new_num_connected_players = 0
+	for character_index, character_players in pairs(players) do
+		for player_uid, player in pairs(character_players) do
+			if player ~= nil then
+				new_num_connected_players = new_num_connected_players + 1
+			end
 		end
 	end
 
+	if new_num_connected_players ~= num_connected_players and active_window.control_form then
+		num_connected_players = new_num_connected_players
+		forms.settext(active_window.players_connected_label, tostring(num_connected_players) .. "/" .. tostring(player_limit) .. " players connected")
+	end
+
 	-- if no one is connected let the host control the game directly
-	if num_players_connected > 0 then
+	if num_connected_players > 0 then
 		local inputs_table = generate_inputs_table(final_input)
 		joypad.set(inputs_table, 1)
 
@@ -777,18 +909,13 @@ end
 local video_enabled = false
 local frames_per_second = 10
 local last_frame_time = get_ms_time()
-local video_enabled_checkbox = forms.checkbox(control_form, "Send Video", 10, 230)
-
-forms.addclick(video_enabled_checkbox, function()
-	video_enabled = not video_enabled
-end)
 
 function process_video()
 	--if true then
 	--	return
 	--end
 
-	if video_enabled and num_players_connected > 0 and get_ms_time() - last_frame_time > 1000 / frames_per_second then
+	if video_enabled and num_connected_players > 0 and get_ms_time() - last_frame_time > 1000 / frames_per_second then
 		last_frame_time = get_ms_time()
 		local frame_file_path = "img/sc.png"
 		client.screenshot(frame_file_path)
@@ -850,26 +977,31 @@ function send_control_updates(bits)
 	local all_in_control = true
 	local active_name = ""
 
-	for key, value in pairs(character_indexes) do
-		local bit_mask = 2^value
-		local player = players[key]
-		if player ~= nil then
-			local control_value = "0"
-			if bit.band(bits, bit_mask) > 0 then
-				control_value = "1"
-				active_name = player.name
-			else
-				all_in_control = false
-			end
+	for character_name, character_index in pairs(character_indexes) do
+		local bit_mask = 2^character_index
+		local character_players = players[character_name]
+		for player_uid, player in pairs(character_players) do
+			print("control player " .. player_uid .. "= " .. tostring(bit_mask))
+			if player ~= nil then
+				local control_value = "0"
+				if bit.band(bits, bit_mask) > 0 then
+					control_value = "1"
+					active_name = active_name .. " " .. player.name .. " "
+				else
+					all_in_control = false
+				end
 
-			player.socket:send("I" .. control_value .. "\n")
+				player.socket:send("I" .. control_value .. "\n")
+			end
 		end
 	end
 
-	if all_in_control then
-		forms.settext(in_control_name_label, "Everyone")
-	else
-		forms.settext(in_control_name_label, active_name)
+	if active_window then
+		if all_in_control then
+			forms.settext(active_window.in_control_name_label, "Everyone")
+		else
+			forms.settext(active_window.in_control_name_label, active_name)
+		end
 	end
 end
 
@@ -899,14 +1031,31 @@ end
 
 -- index of the first player slot that isn't filled. returns an empty string if none found
 function find_available_player_slot()
-	for index, name in pairs(character_names) do
-		local player = players[name]
-		if player == nil then
-			return name
+	local min_player_count = -1
+	local min_player_character = ""
+
+	for _, character_name in pairs(character_names) do
+		local character_players = players[character_name]
+		if table_size(character_players) == 0 then
+			return character_name
 		end
 	end
 
-	return ""
+	-- always allow multiple players per character if more than 4 players allowed
+	local mppc = player_limit > 4 or multiple_players_per_character == true
+
+	if not mppc then
+		return ""
+	else
+		local c = math.random(1, 4)
+		for k, v in pairs(character_indexes) do
+			if v == c then
+				return k
+			end
+		end
+
+		return "Bartz"
+	end
 end
 
 -- whether the party is currently in battle
@@ -917,16 +1066,16 @@ function is_in_battle()
 end
 
 -- updates the character's name in-game
-function set_player_name(index, name)
-	if character_indexes[index] == nil then
-		print("No character index for " .. index)
+function set_player_name(character_name, player_index, name)
+	if character_indexes[character_name] == nil then
+		print("No character index for " .. character_name)
 		return
 	end
 
 	local name_bytes = convert_text(name)
 
 	-- starting address of the name for the specified character
-	local name_address_offset = 6 * character_indexes[index]
+	local name_address_offset = 6 * character_indexes[character_name]
 
 	-- ugly hack to update Krile's name if she's in the party
 	if index == "Galuf" and has_krile then
@@ -939,7 +1088,7 @@ function set_player_name(index, name)
 		memory.write_u8(char_index, name_bytes[i])
 	end
 
-	local player = players[index]
+	local player = players[character_name][player_index]
 	if player ~= nil then
 		player["name"] = name
 	end
@@ -964,23 +1113,30 @@ function write_character_points()
 end
 
 function update_point_labels()
-	for character_name, label in pairs(character_points_labels) do
-		forms.settext(label, character_name .. ": " .. character_points[character_name] .. " points")
+	if active_window.control_form ~= nil then
+		for character_name, label in pairs(active_window.character_points_labels) do
+			forms.settext(label, character_name .. ": " .. character_points[character_name] .. " points")
+		end
 	end
 end
 
 -- update the buttons on the control panel to show current character/player names
 function update_kick_buttons()
-	for index, button in pairs(kick_buttons) do
-		local value = "------"
-		local player = players[index]
-
-		if player ~= nil then
-			value = "Kick " .. player["name"] .. " (" .. index .. ")"
-		end
-
-		forms.settext(kick_buttons[index], value)
-	end
+	--for character_name, button in pairs(kick_buttons) do
+	--	local value = "------"
+	--	local character_players = players[character_name]
+	--
+	--	if #character_players > 0 then
+	--		value = "Kick "
+	--		for player_uid, player in pairs(character_players) do
+	--			if player ~= nil then
+	--				value = value .. "(" .. player["name"] ")"
+	--			end
+	--		end
+	--	end
+	--
+	--	forms.settext(kick_buttons[index], value)
+	--end
 end
 -- converts the 5 character name to ff5's weird character encoding
 -- maybe make a lookup table for this instead?
@@ -1021,10 +1177,13 @@ function draw_inputs()
 	local i = 5
 	local input_height = 15
 
-	for index, player in pairs(players) do
-		local input = player["inputs"]
+	for character_index, character_players in pairs(players) do
+		local input = 0
+		for player_uid, player in pairs(character_players) do
+			input = bit.bor(input, player["inputs"])
+		end
 
-		gui.text(5, i, index)
+		gui.text(5, i, character_index)
 		draw_single_input(60 + 5, i, "DU", input, button_masks.Up)
 		draw_single_input(60 + 35, i, "DD", input, button_masks.Down)
 		draw_single_input(60 + 65, i, "DL", input, button_masks.Left)
@@ -1043,6 +1202,10 @@ end
 
 function draw_single_input(x, y, text, input, bitmask)
 	local color = red_label
+	if input == nil then
+		input = 0
+	end
+
 	if bit.band(input, bitmask) > 0 then
 		color = green_label
 	end
@@ -1061,24 +1224,55 @@ function toggle_server()
    end
 end
 
--- button to start or stop the server
-local toggle_server_button = forms.button(control_form, "Start Server", toggle_server, 10, 55, 210, 30)
+
+function open_kick_window()
+	if kick_form ~= nil then
+		forms.destroy(kick_form)
+	end
+
+	kick_form = forms.newform(200, 40 + ((num_connected_players + 1) * 30), "Kick Players")
+	local next_button_position_y = 0
+	local next_button_position_x = 0
+	local button_height = 30
+	local button_width = 200
+
+	for character_name, character_players in pairs(players) do
+		local character_players = players[character_name]
+
+		if table_size(character_players) > 0 then
+			for player_uid, player in pairs(character_players) do
+				if player ~= nil then
+					local click_handler = function(a)
+						print("Kicked " .. players[character_name][player_uid]["name"] .. "(" .. character_name .. ")")
+						disconnect_player(character_name, player_uid, "K")
+					end
+
+					local value = "Kick " .. player["name"] .. "(" .. character_name .. ")"
+					--kick_buttons[name] = forms.button(control_form, "------", click_handler, position[1], position[2], 100, 40)
+					local button = forms.button(kick_form, value, click_handler, next_button_position_x, next_button_position_y, button_width, button_height)
+					next_button_position_y = next_button_position_y + button_height + 5
+				end
+			end
+		end
+	end
+end
+
 
 local button_positions = {{10, 90}, {120, 90}, {10, 130}, {120, 130}}
 local button_index = 1
 
 -- create buttons to kick players
-for index, name in pairs(character_names) do
-	local click_handler = function(a)
-		if players[name] ~= nil then
-			print("Kicked " .. players[name]["name"] .. "(" .. name .. ")")
-			disconnect_player(name, "K")
-		end
-	end
-	local position = button_positions[button_index]
-	button_index = button_index + 1
-	kick_buttons[name] = forms.button(control_form, "------", click_handler, position[1], position[2], 100, 40)
-end
+--for index, name in pairs(character_names) do
+--	local click_handler = function(a)
+--		if players[name] ~= nil then
+--			print("Kicked " .. players[name]["name"] .. "(" .. name .. ")")
+--			disconnect_player(name, "K")
+--		end
+--	end
+--	local position = button_positions[button_index]
+--	button_index = button_index + 1
+--	kick_buttons[name] = forms.button(control_form, "------", click_handler, position[1], position[2], 100, 40)
+--end
 
 function force_all_characters_in_party()
 	local character_data_addresses = {0x7E0500, 0x7E0550, 0x7E05A0, 0x7E05F0}
@@ -1090,40 +1284,56 @@ function force_all_characters_in_party()
 	end
 end
 
-local force_all_in_party_button = forms.button(control_form, "Force All Characters", force_all_characters_in_party, 110, 255, 110, 30);
-
 
 -- start listening for incomming connections
 function start_server()
+	print("start server")
+
 	if server ~= nil then
 		print("Server is already active")
 		return
 	end
 
-	local port_text = forms.gettext(port_textbox)
+	local max_players_text = forms.gettext(setup_window.max_players_textbox)
+	local temp_player_limit = tonumber(max_players_text)
+
+	if temp_player_limit < min_player_limit then
+		temp_player_limit = min_player_limit
+	elseif temp_player_limit > max_player_limit then
+		temp_player_limit = max_player_limit
+	end
+
+	player_limit = temp_player_limit
+
+	local port_text = forms.gettext(setup_window.port_textbox)
 	local port = tonumber(port_text)
+
 	if port > 1 and port < 65535 then
-		server, error = socket.bind("*", port)
+		server, error = socket.bind("localhost", port)
 		if server then
 			print("Server started on port " .. port)
-			forms.setproperty(server_status_label, "ForeColor", green_label)
-			forms.settext(server_status_label, "Server Online")
+			--forms.setproperty(server_status_label, "ForeColor", green_label)
+			--forms.settext(server_status_label, "Server Online")
 		end
 	end
 
-	password = forms.gettext(password_textbox)
-	forms.settext(toggle_server_button, "Stop Server")
+	password = forms.gettext(setup_window.password_textbox)
+	forms.destroy(setup_window.setup_form)
+	open_active_server_window()
 end
 
 -- disconnect and wipe all clients and stop listening on the server's port
 function stop_server()
+	print("stop server")
 	if server == nil then
 		print("Server is not active")
 	end
 
-	for index, player in pairs(players) do
-		player.socket:close()
-		players[index] = nil
+	for character_name, character_player in pairs(players) do
+		for player_uid, player in pairs(character_player) do
+			player.socket:close()
+			players[character_name][player_uid] = nil
+		end
 	end
 
 	server:close()
@@ -1131,11 +1341,16 @@ function stop_server()
 	password = ""
 
 	forms.setproperty(server_status_label, "ForeColor", red_label)
-	forms.settext(server_status_label, "Server Offline")
 
-	forms.settext(toggle_server_button, "Start Server")
+	if kick_form then
+		forms.destroy(kick_form)
+	end
 
-	update_kick_buttons()
+	if active_window.control_form then
+		forms.destroy(active_window.control_form)
+	end
+
+	open_setup_window()
 end
 -------------------------------------------
 
@@ -1148,12 +1363,14 @@ function main()
 		end
 	end
 
+	open_setup_window()
 	shop_data_text = serialize_shop_data()
 	load_character_points()
 	update_point_labels()
 
 	while true do
 		if server ~= nil then
+			update_time()
 			handle_all_players()
 			connect()
 			process_input()
